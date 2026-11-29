@@ -21,14 +21,17 @@ runs/<date>_<streamer>_<vod>/manifest.json + clipNN.mp4
    │
    ▼
 poster: the best clips ──> runs/to_post/ + captions, you upload them by hand
-                       └─> or Upload-Post posts them to TikTok for you
+   │                   └─> or Upload-Post posts them to TikTok for you
+   ▼
+gta-shorts rank (when you run it): Claude, through your Claude subscription,
+   ranks the folder by viral potential → runs/to_post/_RANKING.txt
 ```
 
 - Phase 1: clip VODs by hand and tune quality (`plan`, `clip`).
 - Phase 2: the watcher does it 24/7 (`scan`, `watch`, `status`).
 - Phase 3: the poster gets the best clips onto TikTok: in a folder for you to
-  upload, or through Upload-Post (`posts`, `post`, `skip`). Still to do: the
-  daily Discord digest.
+  upload, or through Upload-Post (`posts`, `post`, `skip`), with Claude's
+  ranking of the folder (`rank`). Still to do: the daily Discord digest.
 
 ## What is patched in openshorts
 
@@ -229,6 +232,36 @@ To drop a clip without counting it as posted, use
 `uv run gta-shorts skip 0003_name.mp4`. A clip left in the folder longer than
 `max_age_hours` is swapped for a newer one. `uv run gta-shorts post --once`
 tops the folder up right away, without the container.
+
+### Rank the folder with Claude
+
+`uv run gta-shorts rank` has Claude score every clip in `runs/to_post/` on
+how likely it is to go viral. It writes `runs/to_post/_RANKING.txt`, best
+first, with one sentence per clip on why. It runs Claude Code in headless mode
+(`claude -p`), so it uses your Claude subscription, not an API key. One-time
+setup in Ubuntu:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+claude          # log in with your Claude account, then /exit
+```
+
+For each clip Claude gets 12 frames spread over it (the hook and the subtitles
+show in them), what is said, the length, the streamer and the caption. It sees
+the clips side by side, so it compares them with each other. It doesn't see
+openshorts' score, and the ranking shows both. Claude can only read files
+here, with no other tools.
+
+- Later runs only send clips that have no score yet. `--fresh` scores them
+  all again.
+- `--model sonnet` uses less of your plan's limits than the default `opus`.
+- `uv run gta-shorts posts` shows Claude's score next to openshorts' score.
+- File names don't change: the poster tracks clips by name, and a renamed clip
+  would count as posted. The ranking only covers the clips that were in the
+  folder at its last run.
+- What is said comes from openshorts' transcript, which the watcher saves with
+  each clip (openshorts deletes it after 24 h). For older clips, Claude reads
+  the subtitles in the frames.
 
 ### Upload-Post mode: fully automatic
 

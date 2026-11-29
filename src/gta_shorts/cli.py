@@ -12,6 +12,7 @@
   gta-shorts post                   the 24/7 poster: fill runs/to_post, or post via Upload-Post
   gta-shorts post --once            one round now (fill the folder / post the next clip)
   gta-shorts skip CLIP              never post that clip (path, or its name in to_post/)
+  gta-shorts rank                   Claude ranks the clips in to_post/ by viral potential
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from pathlib import Path
 import httpx
 
 from . import config as config_mod
+from . import rank as rank_mod
 from .openshorts_client import OpenShorts
 from .pipeline import clip_vod, plan_vod, vod_link
 from .state import LIVE_POSTS, State, parse_iso
@@ -121,6 +123,9 @@ def cmd_doctor(cfg, args) -> int:
                           "connect or reconnect it at app.upload-post.com/manage-users")
             except (UploadPostError, httpx.HTTPError) as e:
                 check("Upload-Post API", False, str(e))
+    claude = rank_mod.find_claude()
+    print(f"  [{'ok' if claude else '--'}] Claude Code for `gta-shorts rank`"
+          + ("" if claude else f"  (optional: {rank_mod.INSTALL})"))
     print(f"  posting: {_mode_text(cfg)}")
     print(f"  output dir: {cfg.output_dir}")
     return 0 if ok else 1
@@ -333,10 +338,13 @@ def cmd_posts(cfg, args) -> int:
         print(_posting_line(cfg, state, now))
         if cfg.post_mode == "folder":
             folder = state.exported()
+            ranks = rank_mod.load_ranks(cfg)
             print(f"In {cfg.output_dir / 'to_post'}:" if folder else
                   f"{cfg.output_dir / 'to_post'} is empty (the poster fills it every minute).")
             for r in folder:
-                print(f"  {r['file']}  (score {r['score'] or '?'})")
+                claude = ranks.get(r["path"], {}).get("claude")
+                print(f"  {r['file']}  (score {r['score'] or '?'}"
+                      + (f", Claude {claude})" if claude is not None else ")"))
         elif cfg.post_mode == "upload-post":
             print(f"  as {cfg.post_privacy} on Upload-Post profile {cfg.post_user or '(not set)'}, "
                   f"{cfg.post_min_gap_minutes:g}+ min apart, {cfg.post_hours[0]}:00-"
@@ -440,6 +448,21 @@ def cmd_skip(cfg, args) -> int:
     return 0
 
 
+def cmd_rank(cfg, args) -> int:
+    state = State(cfg.state_db)
+    try:
+        ranking = rank_mod.rank_folder(cfg, state, api=OpenShorts(cfg.api_url), fresh=args.fresh,
+                                       model=args.model, log=_log)
+    except rank_mod.RankError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        state.close()
+    print("\n".join(rank_mod.format_ranking(ranking)))
+    print(f"\nSaved to {cfg.output_dir / 'to_post' / rank_mod.RANKING_FILE}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="gta-shorts", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -488,12 +511,19 @@ def build_parser() -> argparse.ArgumentParser:
     sk = sub.add_parser("skip", help="never post these clips")
     sk.add_argument("clips", nargs="+",
                     help="paths as `gta-shorts posts` shows them, or file names in to_post/")
+    rk = sub.add_parser("rank", help="Claude ranks the clips in to_post/ by viral potential "
+                                     "(your Claude subscription, through Claude Code)")
+    rk.add_argument("--fresh", action="store_true",
+                    help="score every clip again, not only the ones without a score")
+    rk.add_argument("--model", default=rank_mod.DEFAULT_MODEL,
+                    help="Claude model (default opus; sonnet uses less of your plan's limits)")
     return p
 
 
 COMMANDS = {"doctor": cmd_doctor, "discover": cmd_discover, "vods": cmd_vods,
             "plan": cmd_plan, "clip": cmd_clip, "scan": cmd_scan, "watch": cmd_watch,
-            "status": cmd_status, "posts": cmd_posts, "post": cmd_post, "skip": cmd_skip}
+            "status": cmd_status, "posts": cmd_posts, "post": cmd_post, "skip": cmd_skip,
+            "rank": cmd_rank}
 
 
 def main(argv=None) -> int:

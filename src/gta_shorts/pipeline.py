@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,6 +75,53 @@ def clip_entry(clip: dict, vod: Vod, stretch: Stretch, credit_template: str, fil
         "credit": credit,
         "openshorts": clip,
     }
+
+
+_CLIP_NO = re.compile(r"_clip_(\d+)\.mp4$")
+
+
+def spoken_text(words: Sequence[dict], *, gap: float = 1.5, span: float = 10.0) -> str:
+    """openshorts' timed words as "[12s] what was said" lines: a new line after
+    a pause of ``gap`` seconds, or once a line covers ``span`` seconds."""
+    lines: List[str] = []
+    cur: List[str] = []
+    start = last = 0.0
+    for w in words:
+        text = str(w.get("text") or "").strip()
+        if not text:
+            continue
+        s = float(w.get("startMs") or 0) / 1000
+        if cur and (s - last >= gap or s - start >= span):
+            lines.append(f"[{start:.0f}s] {' '.join(cur)}")
+            cur = []
+        if not cur:
+            start = s
+        cur.append(text)
+        last = float(w.get("endMs") or w.get("startMs") or 0) / 1000
+    if cur:
+        lines.append(f"[{start:.0f}s] {' '.join(cur)}")
+    return "\n".join(lines)
+
+
+def clip_transcript(api: OpenShorts, job_id: Optional[str], clip: dict,
+                    position: Optional[int] = None) -> Optional[str]:
+    """What is said in an openshorts clip ("" when nothing is), or None once
+    openshorts no longer has the job. ``position``: the clip's place in the
+    job's result, for clips whose file name doesn't carry it."""
+    if not job_id:
+        return None
+    m = _CLIP_NO.search(str(clip.get("video_url") or ""))
+    index = int(m.group(1)) - 1 if m else position
+    if index is None:
+        return None
+    got = api.clip_transcript(job_id, index)
+    if got is None:
+        return None
+    words, length = got
+    want = float(clip.get("end") or 0) - float(clip.get("start") or 0)
+    if length is not None and want > 0 and abs(length - want) > 1.5:
+        return None                                   # another clip's words
+    return spoken_text(words)
 
 
 def plan_vod(cfg: Config, vod: Vod, clips: Sequence, *, count: Optional[int] = None,
@@ -145,13 +193,19 @@ def clip_vod(cfg: Config, vod: Vod, stretches: List[Stretch], api: OpenShorts, *
             cost = (result.get("cost_analysis") or {}).get("total_cost")
             if cost is not None:
                 entry["cost_usd"] = round(float(cost), 6)
-            clips = sorted(result.get("clips") or [],
-                           key=lambda c: -(c.get("predicted_score") or 0))
+            # Best first; each keeps its place in openshorts' list for the transcript.
+            clips = sorted(enumerate(result.get("clips") or []),
+                           key=lambda pc: -(pc[1].get("predicted_score") or 0))
             entry["clips"] = []
-            for k, clip in enumerate(clips, 1):
+            for k, (pos, clip) in enumerate(clips, 1):
                 name = f"clip{k:02d}.mp4"
                 api.download_clip(clip, sdir / name)
-                entry["clips"].append(clip_entry(clip, vod, st, cfg.credit, f"{entry['dir']}/{name}"))
+                item = clip_entry(clip, vod, st, cfg.credit, f"{entry['dir']}/{name}")
+                # Saved now: openshorts deletes the job's transcript after 24 h.
+                spoken = clip_transcript(api, entry["job_id"], clip, pos)
+                if spoken is not None:
+                    item["transcript"] = spoken
+                entry["clips"].append(item)
             entry["status"] = "done"
             entry.pop("error", None)
             if not cfg.keep_sources and entry.get("source"):

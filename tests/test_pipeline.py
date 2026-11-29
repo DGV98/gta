@@ -3,10 +3,10 @@ import json
 import httpx
 import pytest
 
-from fake_openshorts import FakeOpenShorts
+from fake_openshorts import FakeOpenShorts, timed_words
 from gta_shorts.config import Config
 from gta_shorts.openshorts_client import JobFailed, OpenShorts
-from gta_shorts.pipeline import clip_entry, clip_vod, run_dir_for
+from gta_shorts.pipeline import clip_entry, clip_transcript, clip_vod, run_dir_for, spoken_text
 from gta_shorts.stretches import Stretch
 from gta_shorts.twitch import Vod
 
@@ -90,6 +90,38 @@ def test_clip_vod_end_to_end(cfg):
     assert not (run_dir / s["dir"] / "source.mp4").exists()
     on_disk = json.loads((run_dir / "manifest.json").read_text())
     assert on_disk["stretches"][0]["clips"][1]["vod_start"] == 3550.0
+    # What is said, saved before openshorts deletes the job (each clip's own words).
+    assert [c["transcript"] for c in on_disk["stretches"][0]["clips"]] == \
+        ["[0s] the cops just gave up", "[0s] bro got launched"]
+
+
+def test_clip_without_a_transcript_any_more_is_saved_without_one(cfg):
+    fake = FakeOpenShorts(transcripts=[None, None])
+    m = clip_vod(cfg, VOD, [ST], _api(fake), log=lambda s: None, downloader=FakeDownloader(),
+                 probe=lambda p: 719.0)
+    assert m["stretches"][0]["status"] == "done"
+    assert all("transcript" not in c for c in m["stretches"][0]["clips"])
+
+
+def test_spoken_text_breaks_lines_at_pauses_and_every_ten_seconds():
+    words = timed_words("so I just", start=0.2) + timed_words("WHAT was that", start=4.0) \
+        + timed_words(" ".join(["go"] * 30), start=6.0)
+    lines = spoken_text(words).splitlines()
+    assert lines[0] == "[0s] so I just" and lines[1].startswith("[4s] WHAT was that go")
+    assert lines[2].startswith("[14s] go") and len(lines) == 3
+    assert spoken_text([]) == ""
+
+
+def test_clip_transcript_uses_the_number_in_the_clip_file_and_checks_the_length():
+    fake = FakeOpenShorts()
+    api = _api(fake)
+    second = dict(fake.clips[1], video_url="/videos/job1/subtitled_9_x_source_clip_2.mp4")
+    assert clip_transcript(api, "job1", second) == "[0s] the cops just gave up"
+    # A file number pointing at another clip (different length): not its words.
+    wrong = dict(fake.clips[1], end=200.0, video_url="/videos/job1/x_clip_1.mp4")
+    assert clip_transcript(api, "job1", wrong) is None
+    assert clip_transcript(api, None, second) is None
+    assert clip_transcript(api, "job1", dict(second, video_url="/videos/job1/a.mp4")) is None
 
 
 def test_rerun_skips_done_stretches(cfg):

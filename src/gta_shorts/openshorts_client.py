@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, List, Optional, Tuple
 
 import httpx
 
@@ -99,6 +99,19 @@ class OpenShorts:
             if time.monotonic() > deadline:
                 raise OpenShortsError(f"job {job_id} still {state} after {timeout / 60:.0f} min")
             self._sleep(poll)
+
+    def clip_transcript(self, job_id: str, index: int) -> Optional[Tuple[List[dict], Optional[float]]]:
+        """(timed words, clip length) of clip ``index`` (0-based, openshorts' own
+        order), or None: openshorts keeps a job for 24 h by default."""
+        try:
+            r = self._http.get(f"/api/clip/{job_id}/{index}/transcript", timeout=30)
+            if r.status_code != 200:
+                return None
+            body = r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        length = body.get("durationSec")
+        return list(body.get("captions") or []), (float(length) if length is not None else None)
 
     def download_clip(self, clip: dict, dest: Path) -> Path:
         url = clip.get("download_url") or clip.get("video_url")

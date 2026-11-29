@@ -5,10 +5,17 @@ import re
 import httpx
 
 _STATUS = re.compile(r"^/api/status/(job\d+)$")
+_TRANSCRIPT = re.compile(r"^/api/clip/(job\d+)/(\d+)/transcript$")
+
+
+def timed_words(text, start=0.5, each=0.4):
+    """openshorts' caption words for ``text``, one every ``each`` seconds."""
+    return [{"text": w, "startMs": int((start + i * each) * 1000),
+             "endMs": int((start + (i + 1) * each) * 1000)} for i, w in enumerate(text.split())]
 
 
 class FakeOpenShorts:
-    def __init__(self, clips=None, fail=False, polls_before_done=1, cost=None):
+    def __init__(self, clips=None, fail=False, polls_before_done=1, cost=None, transcripts=None):
         self.uploads = {}        # upload_id -> bytes
         self.processed = []      # /api/process bodies; job N is processed[N-1]
         self.polls = {}          # job_id -> status calls so far
@@ -29,6 +36,10 @@ class FakeOpenShorts:
              "video_title_for_youtube_short": "Chase", "why": "chase",
              "video_url": "/videos/job1/clip_b.mp4"},
         ]
+        # What is said in each clip, by its place in self.clips (None: 404, like
+        # a job openshorts already deleted).
+        self.transcripts = transcripts if transcripts is not None else [
+            "bro got launched", "the cops just gave up"]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
@@ -72,6 +83,15 @@ class FakeOpenShorts:
             return httpx.Response(200, json={"status": "completed",
                                              "logs": ["Transcribing...", "Done"],
                                              "result": result})
+        m = _TRANSCRIPT.match(path)
+        if m:
+            i = int(m.group(2))
+            if i >= len(self.clips) or i >= len(self.transcripts) or self.transcripts[i] is None:
+                return httpx.Response(404, json={"detail": "Clip not found"})
+            c = self.clips[i]
+            return httpx.Response(200, json={"captions": timed_words(self.transcripts[i]),
+                                             "durationSec": c["end"] - c["start"],
+                                             "language": "en"})
         if path.startswith("/videos/"):
             return httpx.Response(200, content=b"MP4:" + path.encode())
         return httpx.Response(404, json={"detail": f"no route {method} {path}"})

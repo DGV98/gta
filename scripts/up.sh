@@ -22,6 +22,6 @@ fi
 UID_GID="$(id -u):$(id -g)" docker compose up -d --build --force-recreate
 docker compose ps
 echo
-echo "Follow it:  docker compose logs -f watcher    (or poster)"
+echo "Follow it:  docker compose logs -f watcher    (or poster, claude-bridge)"
 echo "Queue:      uv run gta-shorts status"
 echo "TikTok:     uv run gta-shorts posts"

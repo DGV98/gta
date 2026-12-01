@@ -1,5 +1,6 @@
-# The 24/7 watcher and poster, next to openshorts. Start them with scripts/up.sh.
-#   logs:    docker compose logs -f watcher     (or poster)
+# The 24/7 watcher and poster, and the Claude bridge, next to openshorts.
+# Start them with scripts/up.sh.
+#   logs:    docker compose logs -f watcher     (or poster, claude-bridge)
 #   status:  docker compose exec watcher gta-shorts -c /data/config.toml status
 name: gta-shorts
 
@@ -8,7 +9,8 @@ x-app: &app
   init: true                       # forwards docker stop's SIGTERM
   restart: unless-stopped          # back after crashes and reboots
   user: "${UID_GID:-1000:1000}"    # files in runs/ stay yours (scripts/up.sh sets it)
-  env_file: .env                   # TWITCH_CLIENT_ID / _SECRET, UPLOAD_POST_API_KEY
+  env_file: .env                   # TWITCH_CLIENT_ID / _SECRET, UPLOAD_POST_API_KEY,
+                                   # CLAUDE_CODE_OAUTH_TOKEN
   volumes:
     - ./config.toml:/data/config.toml:ro
     - ./runs:/data/runs
@@ -24,6 +26,7 @@ services:
     container_name: gta-shorts-watcher
     environment:
       GTA_SHORTS_API_URL: http://backend:8000
+      GTA_SHORTS_BRIDGE_URL: http://claude-bridge:8765
     networks: [openshorts]
 
   poster:                          # phase 3: [post] in config.toml
@@ -31,6 +34,16 @@ services:
     pull_policy: never             # the watcher's build makes the image
     container_name: gta-shorts-poster
     command: ["post"]
+
+  claude-bridge:                   # Claude picks the moments: [claude] in config.toml,
+    <<: *app                       # LLM_BASE_URL in openshorts/.env (README)
+    pull_policy: never
+    container_name: gta-shorts-claude-bridge
+    command: ["bridge"]
+    environment:
+      HOME: /tmp/home              # Claude Code's own files; nothing worth keeping
+    ports: ["127.0.0.1:8765:8765"] # for `gta-shorts status` and `doctor` on the host
+    networks: [openshorts]         # openshorts' backend calls http://claude-bridge:8765/v1
 
 networks:
   openshorts:                        # created by openshorts' own compose project

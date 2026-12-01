@@ -76,3 +76,14 @@ hours = [9, 23]               # only start posts between these local hours ([0, 
 timezone = "America/New_York" # your audience's time zone, for `hours`
 privacy = "PUBLIC_TO_EVERYONE"  # or FOLLOWER_OF_CREATOR, MUTUAL_FOLLOW_FRIENDS, SELF_ONLY
 max_attempts = 3              # per clip, then it is marked failed
+
+[claude]
+# Claude picks the moments instead of Gemini, on your Claude subscription:
+# README, "Claude instead of Gemini". Read by the claude-bridge container
+# (scripts/up.sh applies changes); no effect until openshorts/.env points
+# LLM_BASE_URL at the bridge. Claude scores clips much lower than Gemini:
+# lower [post] min_score to about 55-60 when you switch.
+model = "opus"                # picks the clips and writes hooks, captions and titles
+score_model = ""              # the first pass, which scores the whole transcript
+                              # ("" = model; "sonnet" uses less of your plan's limits)
+bridge_url = "http://localhost:8765"   # where `gta-shorts status`/`doctor` reach it

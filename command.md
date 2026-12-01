@@ -15,8 +15,9 @@ config file (default: `./config.toml`), placed before the command name:
 ```bash
 uv run gta-shorts doctor
 ```
-Checks ffmpeg/ffprobe, the Twitch keys, openshorts, Upload-Post (when used) and
-Claude Code (for `rank`, optional). Shows the posting mode and output folder.
+Checks ffmpeg/ffprobe, the Twitch keys, openshorts, the Claude bridge (when
+Claude picks the moments), Upload-Post (when used) and Claude Code (for `rank`,
+optional). Shows the posting mode and output folder.
 
 ### Explore Twitch
 
@@ -121,7 +122,7 @@ or a profile edit (`deploy/gta6_profile.txt`). Everything resumes where it left 
 ```bash
 git pull && scripts/up.sh               # get the latest version and apply it
 
-docker compose ps                       # are the watcher and poster running?
+docker compose ps                       # are the watcher, poster and Claude bridge running?
 docker compose logs -f watcher          # follow the watcher (Ctrl-C stops following, not the watcher)
 docker compose logs -f poster           # follow the poster
 docker compose logs --tail 100 watcher  # its last 100 lines
@@ -148,14 +149,29 @@ scripts/setup_openshorts.sh             # same, without the NVIDIA GPU override
 Run it on first setup, or after changing `deploy/openshorts.pin` or `patches/`,
 then `scripts/up.sh`. It never overwrites an existing `openshorts/.env`.
 
+### The Claude bridge (Claude picks the moments instead of Gemini)
+
+Setup is in the README, "Claude instead of Gemini".
+
+```bash
+claude setup-token                      # one time: a login token for the bridge (goes in .env)
+docker compose logs -f claude-bridge    # one line per Claude call: model, tokens, seconds
+docker compose stop claude-bridge       # stop it (jobs wait while openshorts still points at it)
+curl -s localhost:8765/health           # is Claude ready, or paused (usage limit / login) and until when
+uv run gta-shorts bridge                # run the bridge by hand (normally the claude-bridge container)
+uv run gta-shorts bridge --port 8766    # same, on another port
+```
+`uv run gta-shorts doctor` checks the whole chain (and asks Claude one word),
+and `uv run gta-shorts status` says whether jobs are waiting for Claude.
+
 ## Files and folders
 
 ```bash
 explorer.exe "$(wslpath -w runs/to_post)"   # open the clips to upload in File Explorer
 cat runs/to_post/_RANKING.txt               # Claude's ranking
 nano config.toml                            # settings (then scripts/up.sh)
-nano .env                                   # Twitch keys, UPLOAD_POST_API_KEY
-nano openshorts/.env                        # GEMINI_API_KEY, GEMINI_MODEL, ... (then scripts/up.sh)
+nano .env                                   # Twitch keys, UPLOAD_POST_API_KEY, CLAUDE_CODE_OAUTH_TOKEN
+nano openshorts/.env                        # GEMINI_API_KEY, GEMINI_MODEL, LLM_BASE_URL, ... (then scripts/up.sh)
 ```
 
 ## Upkeep

@@ -12,7 +12,8 @@ hot stretches (12 min each) ──> queue in runs/state.db (priority first, then
    │                                within a daily stretch + Gemini $ cap)
    │  only the HLS segments covering that range (~60 MB/min)
    ▼
-openshorts (GPU, Docker): transcribe → Gemini picks moments
+openshorts (GPU, Docker): transcribe → Gemini (or Claude, through the
+   │  claude-bridge container) picks moments
    → 9:16: gameplay on top, webcam below → captions + hook
    │
    ▼
@@ -32,6 +33,8 @@ gta-shorts rank (when you run it): Claude, through your Claude subscription,
 - Phase 3: the poster gets the best clips onto TikTok: in a folder for you to
   upload, or through Upload-Post (`posts`, `post`, `skip`), with Claude's
   ranking of the folder (`rank`). Still to do: the daily Discord digest.
+- Optional: Claude picks the moments instead of Gemini, on your Claude
+  subscription (the Claude bridge, `bridge`).
 
 ## What is patched in openshorts
 
@@ -304,6 +307,69 @@ Switching modes or stopping: change `mode` and run `scripts/up.sh` (a post
 already under way still finishes), or `docker compose stop poster` for a quick
 pause.
 
+## Claude instead of Gemini
+
+openshorts can send its moment picker to any OpenAI-compatible server instead
+of Gemini. The picker is the first pass that scores the transcript and the
+second that sets each clip's cut, score, hook, captions and titles. The
+`claude-bridge` container is such a server. It answers each request by running
+Claude Code headless (`claude -p`, no tools), so it uses your Claude
+subscription, not an API key or Gemini credits. Gemini's "high demand" errors
+(503) then stop failing jobs.
+
+Setup, once, in Ubuntu:
+
+1. A login for the container. `claude setup-token` opens a browser to log in
+   with your Claude account and prints a long-lived token. Add it to `~/gta/.env`:
+   ```bash
+   claude setup-token
+   nano .env          # add: CLAUDE_CODE_OAUTH_TOKEN=<the token>
+   ```
+2. Point openshorts at the bridge. Add to `openshorts/.env`:
+   ```bash
+   LLM_BASE_URL=http://claude-bridge:8765/v1
+   LLM_MODEL=claude
+   LLM_SCORE_BATCH=8
+   LLM_TIMEOUT=900
+   ```
+3. Pick the models in `config.toml` (optional; both default to Opus):
+   ```toml
+   [claude]
+   model = "opus"          # picks the clips, writes hooks, captions and titles
+   score_model = "sonnet"  # the scoring pass, which reads the whole transcript
+   ```
+4. `scripts/up.sh`, then `uv run gta-shorts doctor`: the Claude lines say
+   `[ok]`. `doctor` asks Claude one word through the bridge to prove the login
+   works.
+
+What to know:
+
+- **Lower `[post] min_score` when you switch.** Claude scores far lower than
+  Gemini. On the same 12-min stretch Gemini gave its 6 clips 82-88 and Claude
+  gave its 4 clips 58-72. With a min_score tuned for Gemini (70-80), the poster
+  would let almost nothing through; around 55-60 fits Claude.
+- **Limits.** Every stretch is a few Claude calls (2-4: scoring, then detail),
+  out of the same limits as your own Claude use. A busy day can use them up,
+  and then you can't use Claude either until they reset. Opus uses them fastest;
+  `score_model = "sonnet"` saves the most for the least quality.
+- **When Claude can't answer**, the bridge pauses: the plan's usage limit (until
+  the reset time Claude Code gives) or a bad login (10 min at a time). The
+  watcher holds new jobs and logs why. A stretch that failed in the meantime
+  runs again later without using up one of its `max_attempts`. Before saying
+  it's ready again, the bridge asks Claude one word, so no stretch is
+  transcribed only to hit the limit again. `uv run gta-shorts status` shows it.
+- **What still needs Gemini.** With `GEMINI_API_KEY` in openshorts/.env, two
+  things still use Gemini: the check for subtitles a streamer burned into the
+  stream (one small call per stretch), and stretches with almost no speech,
+  which openshorts clips from the video itself. Take the key out and nothing
+  goes to Gemini: the subtitle check is skipped and those few stretches fail.
+- **Cost.** `max_usd_per_day` stops counting the picker: openshorts reports $0
+  for it. `max_stretches_per_day` is now what bounds Claude use.
+- **Logs.** `docker compose logs -f claude-bridge`: one line per call, with the
+  model, tokens and seconds.
+- **Back to Gemini.** Take the `LLM_` lines out of openshorts/.env and run
+  `scripts/up.sh`.
+
 ## Upkeep
 
 - Twitch changes break yt-dlp now and then: `uv lock --upgrade-package yt-dlp && uv sync`.
@@ -312,5 +378,7 @@ pause.
   fails loudly.
 - The watcher image pins its yt-dlp from `uv.lock`: after upgrading it, run
   `scripts/up.sh` to rebuild.
+- The image keeps the Claude Code it was first built with. For a newer one:
+  `docker compose build --no-cache`, then `scripts/up.sh`.
 - Tests: `uv run pytest` (this project). For the patched openshorts, upstream's
   suite runs with their CI dependency list (see `.github/workflows/ci.yml` in it).

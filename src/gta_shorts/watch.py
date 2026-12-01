@@ -12,6 +12,10 @@ already running first, then priority channels, then the most-viewed viewer
 clips, within the rolling-24h budget (``max_stretches_per_day``,
 ``max_usd_per_day``). Stretches of VODs older than ``max_vod_age_hours`` are
 dropped as stale.
+
+When openshorts picks moments with Claude (through the Claude bridge), new
+jobs wait while Claude can't answer (usage limit, not logged in), and a job
+that failed meanwhile runs again later without using up an attempt.
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+from .claude_bridge import BridgeClient
 from .config import Config
 from .download import download_stretch, media_duration
 from .openshorts_client import OpenShorts
@@ -71,8 +76,10 @@ class Watcher:
                  log: Log = print, job_log: Optional[Log] = None,
                  clock: Callable[[], datetime] = utcnow, sleep=time.sleep,
                  downloader=download_stretch, probe=media_duration,
-                 disk_free: Callable[[Path], float] = free_gb):
+                 disk_free: Callable[[Path], float] = free_gb,
+                 bridge: Optional[BridgeClient] = None):
         self.cfg, self.helix, self.api, self.state = cfg, helix, api, state
+        self.bridge = bridge
         self.log, self.job_log = log, job_log
         self.clock, self.sleep = clock, sleep
         self.downloader, self.probe, self.disk_free = downloader, probe, disk_free
@@ -163,6 +170,12 @@ class Watcher:
                           f"{sum(s.views for s in stretches):,} clip views")
 
     # -- working the queue -----------------------------------------------
+    def claude_ready(self) -> Tuple[bool, str]:
+        """(True, "") unless openshorts picks moments with Claude and Claude can't answer now."""
+        if self.bridge is None or not self.api.llm_server():
+            return True, ""
+        return self.bridge.ready()
+
     def budget_left(self, now: datetime) -> Tuple[bool, str]:
         n, usd = self.state.usage_since(now - timedelta(hours=24))
         cfg = self.cfg
@@ -199,6 +212,10 @@ class Watcher:
             return False
         if not self.api.healthy():
             self.note(f"openshorts not answering at {cfg.api_url}; waiting")
+            return False
+        ok, why = self.claude_ready()
+        if not ok:
+            self.note(f"{why}; waiting")
             return False
         try:
             vod = self.helix.vod(vod_id)
@@ -243,6 +260,16 @@ class Watcher:
             state.skip_vod(vod.id, "subscriber-only", now)
             self.log(f"{vod.user_login} {vod.id}: subscriber-only VOD; dropped")
             return
+        if entry.get("status") != "processing":
+            ok, why = self.claude_ready()
+            if not ok:
+                # Claude couldn't pick the moments: not this stretch's fault. It
+                # runs again once Claude is back, on the same attempt.
+                state.update_stretch(vod.id, st.start, status="queued", attempts=attempts - 1,
+                                     error=f"Claude: {why}", next_try=None)
+                self.log(f"{vod.user_login} {vod.id} @ {fmt_time(st.start)}: {why}; it runs "
+                         "again when Claude is back (not counted as an attempt)")
+                return
         if attempts >= cfg.max_attempts:
             state.update_stretch(vod.id, st.start, status="failed", error=error,
                                  finished_at=iso(now))

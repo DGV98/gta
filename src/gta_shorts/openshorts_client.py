@@ -47,6 +47,18 @@ class OpenShorts:
         except httpx.HTTPError:
             return False
 
+    def llm_server(self) -> Optional[dict]:
+        """The OpenAI-compatible server openshorts picks moments with (``LLM_BASE_URL``
+        in openshorts/.env: the Claude bridge), as {"model", "baseUrl", ...}, or
+        None: Gemini, or openshorts didn't say."""
+        try:
+            r = self._http.get("/api/config", timeout=10)
+            body = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        llm = body.get("localLlm") if isinstance(body, dict) else None
+        return llm if isinstance(llm, dict) and llm else None
+
     def upload(self, path: Path) -> str:
         slot = self._check(self._http.post("/api/uploads", json={"filename": path.name}),
                            "create upload")

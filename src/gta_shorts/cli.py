@@ -13,10 +13,12 @@
   gta-shorts post --once            one round now (fill the folder / post the next clip)
   gta-shorts skip CLIP              never post that clip (path, or its name in to_post/)
   gta-shorts rank                   Claude ranks the clips in to_post/ by viral potential
+  gta-shorts bridge                 the Claude bridge: openshorts picks moments with Claude
 """
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import signal
 import sys
@@ -25,8 +27,10 @@ from pathlib import Path
 
 import httpx
 
+from . import claude_bridge
 from . import config as config_mod
 from . import rank as rank_mod
+from .claude_code import find_claude
 from .openshorts_client import OpenShorts
 from .pipeline import clip_vod, plan_vod, vod_link
 from .state import LIVE_POSTS, State, parse_iso
@@ -100,9 +104,27 @@ def cmd_doctor(cfg, args) -> int:
         except TwitchError as e:
             check("Twitch API", False, str(e))
     api = OpenShorts(cfg.api_url)
-    check(f"openshorts at {cfg.api_url}", api.healthy(),
+    up = api.healthy()
+    check(f"openshorts at {cfg.api_url}", up,
           "run scripts/up.sh; the first build takes a while. Still failing: "
           "cd openshorts && docker compose logs --tail 30 backend")
+    llm = api.llm_server() if up else None
+    if llm:
+        print(f"  [ok] openshorts picks moments with {llm.get('baseUrl')} (not Gemini)")
+        check("CLAUDE_CODE_OAUTH_TOKEN set in .env",
+              bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip()), claude_bridge.SETUP)
+        health = claude_bridge.BridgeClient(cfg.claude_bridge_url).health(check=True)
+        check(f"Claude bridge at {cfg.claude_bridge_url}", health is not None,
+              "scripts/up.sh starts it; see docker compose logs claude-bridge")
+        if health is not None:
+            ok, why = claude_bridge.describe(health, cfg.claude_bridge_url)
+            models = str(health.get("model")) + (
+                "" if health.get("score_model") == health.get("model")
+                else f", scoring with {health.get('score_model')}")
+            check(f"Claude answers through the bridge ({models})", ok, why)
+    elif up:
+        print("  [--] Claude picks the moments  (optional: README, \"Claude instead of Gemini\"; "
+              "Gemini does now)")
     if cfg.post_mode == "upload-post" or cfg.upload_post_api_key:
         check("UPLOAD_POST_API_KEY set", bool(cfg.upload_post_api_key),
               "app.upload-post.com -> API Keys; put it in .env")
@@ -123,7 +145,7 @@ def cmd_doctor(cfg, args) -> int:
                           "connect or reconnect it at app.upload-post.com/manage-users")
             except (UploadPostError, httpx.HTTPError) as e:
                 check("Upload-Post API", False, str(e))
-    claude = rank_mod.find_claude()
+    claude = find_claude()
     print(f"  [{'ok' if claude else '--'}] Claude Code for `gta-shorts rank`"
           + ("" if claude else f"  (optional: {rank_mod.INSTALL})"))
     print(f"  posting: {_mode_text(cfg)}")
@@ -201,7 +223,8 @@ def cmd_clip(cfg, args) -> int:
 def _watcher(cfg, args, state):
     from .watch import Watcher
     job_log = None if getattr(args, "quiet", True) else (lambda line: _log(f"      | {line}"))
-    return Watcher(cfg, _helix(cfg), OpenShorts(cfg.api_url), state, log=_log, job_log=job_log)
+    return Watcher(cfg, _helix(cfg), OpenShorts(cfg.api_url), state, log=_log, job_log=job_log,
+                   bridge=claude_bridge.BridgeClient(cfg.claude_bridge_url))
 
 
 def cmd_scan(cfg, args) -> int:
@@ -276,6 +299,13 @@ def cmd_status(cfg, args) -> int:
             print(_posting_line(cfg, state, now) + "  (`gta-shorts posts` for details)")
     finally:
         state.close()
+    llm = OpenShorts(cfg.api_url, timeout=5).llm_server()
+    if llm:
+        health = claude_bridge.BridgeClient(cfg.claude_bridge_url, timeout=5).health(probe=False)
+        ok, why = claude_bridge.describe(health, cfg.claude_bridge_url)
+        print("Claude picks the moments: " + (
+            f"ready ({health['model']}, {health['calls']} call(s) since the bridge started)"
+            if ok else f"jobs wait: {why}"))
     return 0
 
 
@@ -463,6 +493,20 @@ def cmd_rank(cfg, args) -> int:
     return 0
 
 
+def cmd_bridge(cfg, args) -> int:
+    def on_term(signum, frame):
+        raise KeyboardInterrupt
+    claude = find_claude()
+    if claude is None:
+        print(f"error: Claude Code isn't installed: {rank_mod.INSTALL}", file=sys.stderr)
+        return 2
+    signal.signal(signal.SIGTERM, on_term)
+    bridge = claude_bridge.Bridge(claude=claude, model=cfg.claude_model,
+                                  score_model=cfg.claude_score_model, log=_log)
+    claude_bridge.serve(bridge, args.host, args.port, log=_log)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="gta-shorts", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -517,13 +561,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="score every clip again, not only the ones without a score")
     rk.add_argument("--model", default=rank_mod.DEFAULT_MODEL,
                     help="Claude model (default opus; sonnet uses less of your plan's limits)")
+    br = sub.add_parser("bridge", help="serve openshorts' moment picker with Claude "
+                                       "(runs in the claude-bridge container)")
+    br.add_argument("--host", default="0.0.0.0")
+    br.add_argument("--port", type=int, default=claude_bridge.PORT)
     return p
 
 
 COMMANDS = {"doctor": cmd_doctor, "discover": cmd_discover, "vods": cmd_vods,
             "plan": cmd_plan, "clip": cmd_clip, "scan": cmd_scan, "watch": cmd_watch,
             "status": cmd_status, "posts": cmd_posts, "post": cmd_post, "skip": cmd_skip,
-            "rank": cmd_rank}
+            "rank": cmd_rank, "bridge": cmd_bridge}
 
 
 def main(argv=None) -> int:

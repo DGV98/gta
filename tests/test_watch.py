@@ -334,3 +334,61 @@ def test_one_channel_failing_does_not_stop_the_scan(world):
     rep = world.w.scan()
     assert world.state.vod("v2")["status"] == "planned"
     assert any(s.startswith("flaky: Twitch error") for s in rep.skipped)
+
+
+class FakeBridge:
+    """The Claude bridge as the watcher sees it: ready or not, call by call."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers) or [(True, "")]
+        self.calls = 0
+
+    def ready(self):
+        self.calls += 1
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+LIMIT = (False, "Claude's usage limit until 2026-11-21T14:00:00Z: Claude: You've hit your limit")
+CLAUDE_PICKS = {"provider": "openai", "model": "claude", "baseUrl": "http://claude-bridge:8765/v1"}
+
+
+def test_jobs_wait_while_claude_cannot_pick_moments(world):
+    world.w.bridge = FakeBridge(LIMIT)
+    world.os.llm = CLAUDE_PICKS
+    world.channel("1", "big")
+    world.ended_vod("v1", "1", "big", [clip(600, 100)])
+    world.w.scan()
+    assert world.w.process_next() is False
+    assert world.dl.calls == [] and world.os.processed == []
+    assert world.lines[-1] == LIMIT[1] + "; waiting"
+    world.w.bridge.answers = [(True, "")]
+    assert world.w.process_next() is True and world.stretch_rows()[0]["status"] == "done"
+
+
+def test_a_job_that_failed_while_claude_was_out_keeps_its_attempt(world):
+    world.cfg.stretches_per_vod = 1
+    world.os.llm = CLAUDE_PICKS
+    world.os.fail = True                                     # the picker got the bridge's 429
+    world.w.bridge = FakeBridge((True, ""), LIMIT)           # ready at submit, paused after
+    world.channel("1", "big")
+    world.ended_vod("v1", "1", "big", [clip(600, 100)])
+    world.w.scan()
+    assert world.w.process_next() is True
+    [r] = world.stretch_rows()
+    assert (r["status"], r["attempts"], r["next_try"]) == ("queued", 0, None)
+    assert r["error"].startswith("Claude: Claude's usage limit until")
+    assert "not counted as an attempt" in world.lines[-1]
+    # Back: it runs again from the kept download.
+    world.os.fail = False
+    world.w.bridge.answers = [(True, "")]
+    assert world.w.process_next() is True
+    [r] = world.stretch_rows()
+    assert (r["status"], r["attempts"]) == ("done", 1) and len(world.dl.calls) == 1
+
+
+def test_on_gemini_the_bridge_is_not_asked(world):
+    world.w.bridge = FakeBridge(LIMIT)                       # openshorts has no localLlm
+    world.channel("1", "big")
+    world.ended_vod("v1", "1", "big", [clip(600, 100)])
+    world.w.scan()
+    assert world.w.process_next() is True and world.w.bridge.calls == 0

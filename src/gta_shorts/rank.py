@@ -22,13 +22,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import claude_code
+from .claude_code import INSTALL, ClaudeError, find_claude
 from .config import Config
 from .download import media_duration
 from .openshorts_client import OpenShorts
@@ -44,8 +45,6 @@ BATCH = 25                         # clips per Claude run
 REFERENCE = 30                     # earlier scores shown to Claude for calibration
 CLAUDE_TIMEOUT = 30 * 60
 DEFAULT_MODEL = "opus"
-INSTALL = ("install Claude Code in Ubuntu: curl -fsSL https://claude.ai/install.sh | bash, "
-           "then run `claude` once and log in with your Claude account")
 
 SYSTEM = """\
 You rank short vertical clips by how likely each one is to go viral on TikTok. \
@@ -160,15 +159,6 @@ def folder_clips(cfg: Config, state: State) -> List[Clip]:
     return out
 
 
-def find_claude() -> Optional[str]:
-    """The Linux ``claude``; never a Windows one that WSL puts on PATH from /mnt/c."""
-    for p in (Path.home() / ".local/bin/claude", Path.home() / ".claude/local/claude"):
-        if p.exists():
-            return str(p)
-    found = shutil.which("claude")
-    return found if found and not found.startswith("/mnt/") else None
-
-
 def make_sheet(video: Path, dest: Path, duration: float, runner=subprocess.run) -> Path:
     """A COLSxROWS grid of FRAMES frames spread evenly over ``video``, as a JPG."""
     duration = duration if duration > 0 else media_duration(video)
@@ -219,35 +209,20 @@ def build_prompt(batch: Sequence[Clip], reference: Sequence[dict]) -> str:
 def ask_claude(prompt: str, *, claude: str, model: str, cwd: Path,
                runner=subprocess.run) -> List[dict]:
     """Claude's [{"id", "score", "why"}] for ``prompt``, run in ``cwd`` (the sheets' dir)."""
-    cmd = [claude, "-p", "--model", model, "--system-prompt", SYSTEM,
-           "--tools", "Read", "--allowedTools", "Read", "--permission-mode", "dontAsk",
-           "--no-session-persistence", "--output-format", "json",
-           "--json-schema", json.dumps(SCHEMA)]
     try:
-        r = runner(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                   cwd=str(cwd), timeout=CLAUDE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise RankError(f"Claude took longer than {CLAUDE_TIMEOUT // 60} min; try again") from None
-    try:
-        out = json.loads(r.stdout or "")
-    except ValueError:
-        out = None
-    if not isinstance(out, dict):
-        msg = (r.stderr or r.stdout or "").strip()[-400:] or f"exit code {r.returncode}"
-        raise RankError(f"claude failed: {msg}")
-    if out.get("is_error") or out.get("subtype") != "success":
-        msg = str(out.get("result") or out.get("subtype") or "unknown error")[:400]
-        if "login" in msg.lower() or "api key" in msg.lower():
+        answer = claude_code.run(prompt, claude=claude, model=model, system=SYSTEM,
+                                 schema=SCHEMA, tools=("Read",), cwd=cwd,
+                                 timeout=CLAUDE_TIMEOUT, runner=runner)
+    except ClaudeError as e:
+        msg = str(e)
+        if e.kind == "auth":
             msg += " (run `claude` once in Ubuntu and log in with your Claude account)"
-        raise RankError(f"Claude: {msg}")
-    data = out.get("structured_output")
-    if data is None:
-        try:
-            data = json.loads(out.get("result") or "")
-        except (TypeError, ValueError):
-            data = None
+        elif e.kind == "timeout":
+            msg += "; try again"
+        raise RankError(msg) from None
+    data = answer.data
     if not isinstance(data, dict) or not isinstance(data.get("clips"), list):
-        raise RankError(f"Claude's answer has no clip scores: {str(out.get('result'))[:300]}")
+        raise RankError(f"Claude's answer has no clip scores: {answer.text[:300]}")
     return [c for c in data["clips"] if isinstance(c, dict)]
 
 

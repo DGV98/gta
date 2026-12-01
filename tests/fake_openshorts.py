@@ -40,11 +40,14 @@ class FakeOpenShorts:
         # a job openshorts already deleted).
         self.transcripts = transcripts if transcripts is not None else [
             "bro got launched", "the cops just gave up"]
+        self.llm = None          # /api/config's localLlm: set when it picks with the bridge
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         if path == "/health":
             return httpx.Response(503 if self.down else 200, json={"ok": not self.down})
+        if path == "/api/config":
+            return httpx.Response(200, json={"billingEnabled": False, "localLlm": self.llm})
         if path == "/api/uploads" and method == "POST":
             uid = f"up{len(self.uploads) + 1}"
             self.uploads[uid] = b""

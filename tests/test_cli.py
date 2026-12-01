@@ -39,3 +39,19 @@ def test_status_reports_queue_budget_and_results(tmp_path, monkeypatch, capsys):
     assert "1/1 stretches submitted" in out and "2 clip(s) made" in out
     assert "Queue (3):" in out and "* queued" in out          # prio's 2nd stretch, starred
     assert "prio" in out.split("Finished in the last 24 h:")[1]
+
+
+def test_status_says_when_jobs_wait_for_claude(tmp_path, monkeypatch, capsys):
+    from gta_shorts import claude_bridge
+    monkeypatch.delenv("GTA_SHORTS_API_URL", raising=False)
+    conf = tmp_path / "config.toml"
+    conf.write_text('[output]\ndir = "runs"\n', encoding="utf-8")
+    State(load(conf).state_db).close()
+    monkeypatch.setattr(OpenShorts, "llm_server",
+                        lambda self: {"baseUrl": "http://claude-bridge:8765/v1"})
+    monkeypatch.setattr(claude_bridge.BridgeClient, "health", lambda self, **kw: {
+        "claude": "/usr/local/bin/claude", "ready": False, "problem_kind": "limit",
+        "paused_until": "2026-12-01T09:00:00Z", "problem": "Claude: You've hit your limit"})
+    assert cli.main(["-c", str(conf), "status"]) == 0
+    assert ("Claude picks the moments: jobs wait: Claude's usage limit until "
+            "2026-12-01T09:00:00Z") in capsys.readouterr().out

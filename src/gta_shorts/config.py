@@ -66,6 +66,11 @@ class Config:
     post_priority_only: bool = False
     post_privacy: str = "PUBLIC_TO_EVERYONE"
     post_max_attempts: int = 3
+    # [claude] (the Claude bridge: Claude picks the moments instead of Gemini;
+    # keys are claude_<key> here)
+    claude_bridge_url: str = "http://localhost:8765"
+    claude_model: str = "opus"
+    claude_score_model: str = ""      # the first pass that scores the transcript; "" = model
     # secrets (.env)
     twitch_client_id: str = ""
     twitch_client_secret: str = ""
@@ -97,6 +102,7 @@ _SECTIONS = {
               "max_attempts", "max_muted_fraction", "min_free_gb", "keep_clip_days", "state_db"),
     "post": ("mode", "folder_size", "min_score", "max_per_vod", "max_age_hours", "priority_only",
              "user", "per_day", "min_gap_minutes", "hours", "timezone", "privacy", "max_attempts"),
+    "claude": ("bridge_url", "model", "score_model"),
 }
 POST_MODES = ("folder", "upload-post", "off")
 PRIVACY_LEVELS = ("PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY")
@@ -120,8 +126,8 @@ def load(path: Optional[Path] = None) -> Config:
                         cfg.output_dir = Path(value) if Path(value).is_absolute() else base / value
                     elif key == "state_db":
                         cfg.state_db = Path(value)
-                    elif section == "post":
-                        setattr(cfg, f"post_{key}", value)
+                    elif section in ("post", "claude"):
+                        setattr(cfg, f"{section}_{key}", value)
                     else:
                         setattr(cfg, key, value)
         unknown = set(data) - set(_SECTIONS)
@@ -156,6 +162,10 @@ def load(path: Optional[Path] = None) -> Config:
     cfg.twitch_client_id = os.environ.get("TWITCH_CLIENT_ID", "").strip()
     cfg.twitch_client_secret = os.environ.get("TWITCH_CLIENT_SECRET", "").strip()
     cfg.upload_post_api_key = os.environ.get("UPLOAD_POST_API_KEY", "").strip()
-    # The watcher container reaches openshorts by service name, not localhost.
+    # The watcher container reaches openshorts and the bridge by service name, not localhost.
     cfg.api_url = os.environ.get("GTA_SHORTS_API_URL", "").strip() or cfg.api_url
+    cfg.claude_bridge_url = (os.environ.get("GTA_SHORTS_BRIDGE_URL", "").strip()
+                             or str(cfg.claude_bridge_url).strip())
+    cfg.claude_model = str(cfg.claude_model).strip() or "opus"
+    cfg.claude_score_model = str(cfg.claude_score_model).strip()
     return cfg

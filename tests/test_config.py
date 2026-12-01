@@ -66,3 +66,15 @@ def test_bad_post_settings_are_errors(tmp_path, line):
     p.write_text(f"[post]\n{line}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"\[post\]"):
         config.load(p)
+
+
+def test_claude_section_and_container_bridge_url(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GTA_SHORTS_BRIDGE_URL", raising=False)
+    (tmp_path / "config.toml").write_text(
+        '[claude]\nmodel = " sonnet "\nscore_model = "haiku"\n', encoding="utf-8")
+    cfg = config.load(tmp_path / "config.toml")
+    assert (cfg.claude_model, cfg.claude_score_model) == ("sonnet", "haiku")
+    assert cfg.claude_bridge_url == "http://localhost:8765"
+    monkeypatch.setenv("GTA_SHORTS_BRIDGE_URL", "http://claude-bridge:8765")
+    assert config.load(tmp_path / "config.toml").claude_bridge_url == "http://claude-bridge:8765"
